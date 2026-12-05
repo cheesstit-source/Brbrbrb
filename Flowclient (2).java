@@ -65,7 +65,7 @@ public class Flowclient {
 
         // 1) ПКМ должна быть зажата
         if (!mc.gameSettings.keyBindUseItem.isKeyDown()) return;
-        // 2) Скорость кликов не ниже 16 в секунду
+        // 2) Скорость кликов не ниже MIN_CPS в секунду
         if (getCps() < MIN_CPS) return;
         // 3) Стоим на земле (в прыжке не ставим)
         if (!p.onGround) return;
