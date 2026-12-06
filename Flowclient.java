@@ -28,6 +28,9 @@ public class Flowclient {
         new KeyBinding("Flowclient вкл/выкл", Keyboard.KEY_9, "Flowclient");
     private final LinkedList<Long> clicks = new LinkedList<Long>();
 
+    private int airTicks = 0;          // сколько тиков игрок в воздухе
+    private boolean fallPlaced = false; // поставили ли блок при падении
+
     @Mod.EventHandler
     public void init(FMLInitializationEvent e) {
         ClientRegistry.registerKeyBinding(toggleKey);
@@ -42,12 +45,31 @@ public class Flowclient {
         }
     }
 
-    private int getCps() {
+    // true, если ты кликаешь прямо сейчас и скорость не ниже MIN_CPS
+    private boolean isClicking() {
         long now = System.currentTimeMillis();
         while (!clicks.isEmpty() && now - clicks.getFirst() > 1000) {
             clicks.removeFirst();
         }
-        return clicks.size();
+        if (clicks.size() < MIN_CPS) return false;
+        return now - clicks.getLast() <= 150;
+    }
+
+    // Ставит блок туда, куда смотрит прицел
+    private boolean tryPlace(Minecraft mc, EntityPlayerSP p) {
+        if (p.getHeldItem() == null || !(p.getHeldItem().getItem() instanceof ItemBlock)) return false;
+        MovingObjectPosition hit = mc.objectMouseOver;
+        if (hit == null || hit.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) return false;
+
+        BlockPos target = hit.getBlockPos().offset(hit.sideHit);
+        if (!mc.theWorld.isAirBlock(target)) return false;
+
+        if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.getHeldItem(),
+                hit.getBlockPos(), hit.sideHit, hit.hitVec)) {
+            p.swingItem();
+            return true;
+        }
+        return false;
     }
 
     @SubscribeEvent
@@ -63,25 +85,23 @@ public class Flowclient {
         }
         if (!enabled || mc.currentScreen != null) return;
 
-        // 1) ПКМ должна быть зажата
-        if (!mc.gameSettings.keyBindUseItem.isKeyDown()) return;
-        // 2) Скорость кликов не ниже MIN_CPS в секунду
-        if (getCps() < MIN_CPS) return;
-        // 3) Стоим на земле (в прыжке не ставим)
-        if (!p.onGround) return;
-        // 4) В руке блок
-        if (p.getHeldItem() == null || !(p.getHeldItem().getItem() instanceof ItemBlock)) return;
+        // На земле ничего не ставим, сбрасываем счётчики прыжка
+        if (p.onGround) {
+            airTicks = 0;
+            fallPlaced = false;
+            return;
+        }
+        airTicks++;
 
-        // 5) Ставим только на самом краю: следующий тик под ногами будет воздух
-        BlockPos next = new BlockPos(p.posX + p.motionX, p.posY - 1, p.posZ + p.motionZ);
-        if (!mc.theWorld.isAirBlock(next)) return;
+        // Только пока ты кликаешь 15+ раз в секунду
+        if (!isClicking()) return;
 
-        MovingObjectPosition hit = mc.objectMouseOver;
-        if (hit != null && hit.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK) {
-            if (mc.playerController.onPlayerRightClick(p, mc.theWorld, p.getHeldItem(),
-                    hit.getBlockPos(), hit.sideHit, hit.hitVec)) {
-                p.swingItem();
-            }
+        if (airTicks == 1 || airTicks == 2) {
+            // подъём: по одному блоку в два тика подряд
+            tryPlace(mc, p);
+        } else if (p.motionY < 0 && !fallPlaced) {
+            // падение: ещё один блок, чтобы оттолкнуться от него
+            if (tryPlace(mc, p)) fallPlaced = true;
         }
     }
 }
