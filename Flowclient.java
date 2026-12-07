@@ -22,29 +22,24 @@ import java.util.LinkedList;
 
 @Mod(modid = "flowclient", name = "Flowclient", version = "1.0")
 public class Flowclient {
-    
-    // Минимальное количество кликов в секунду для активации
+    // Минимум кликов ПКМ в секунду, при котором мод работает
     private static final int MIN_CPS = 15;
 
     private boolean enabled = false;
-    private final KeyBinding toggleKey = new KeyBinding("Flowclient вкл/выкл", Keyboard.KEY_9, "Flowclient");
-    
-    // Список для хранения времени кликов (для проверки CPS)
+    private final KeyBinding toggleKey =
+        new KeyBinding("Flowclient вкл/выкл", Keyboard.KEY_9, "Flowclient");
     private final LinkedList<Long> clicks = new LinkedList<Long>();
 
-    // Переменные тайминга для спид-телли
-    private int airTicks = 0;          
-    private boolean fallPlaced = false; 
+    private int airTicks = 0;          // сколько тиков игрок в воздухе
+    private boolean fallPlaced = false; // поставили ли блок при падении
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent e) {
-        // Регистрируем кнопку включения (клавиша 9)
         ClientRegistry.registerKeyBinding(toggleKey);
-        // Регистрируем сам класс, чтобы работали события (@SubscribeEvent)
         MinecraftForge.EVENT_BUS.register(this);
     }
 
-    // Считаем клики правой кнопкой мыши
+    // Считаем каждое нажатие правой кнопки мыши
     @SubscribeEvent
     public void onMouse(MouseEvent e) {
         if (e.button == 1 && e.buttonstate) {
@@ -52,72 +47,57 @@ public class Flowclient {
         }
     }
 
-    // Проверка: кликает ли игрок с достаточной скоростью (CPS)
+    // true, если ты кликаешь прямо сейчас и скорость не ниже MIN_CPS
     private boolean isClicking() {
         long now = System.currentTimeMillis();
-        // Очищаем клики старше 1 секунды
         while (!clicks.isEmpty() && now - clicks.getFirst() > 1000) {
             clicks.removeFirst();
         }
         if (clicks.size() < MIN_CPS) return false;
-        // Проверяем, что последний клик был недавно (в последние 150 мс)
         return now - clicks.getLast() <= 150;
     }
 
-    // ГЛАВНЫЙ МЕТОД: Ставит блок и сохраняет ММ (Move Momentum)
+    // АВТО-ПЛЕЙС: ставит блок под ноги, вычисляя точку клика по твоим координатам (камеру не трогает)
     private boolean tryPlace(Minecraft mc, EntityPlayerSP p) {
-        // Проверяем, что в руке блок
         if (p.getHeldItem() == null || !(p.getHeldItem().getItem() instanceof ItemBlock)) return false;
 
-        // 1. Принудительно смотрим вниз, иначе блок не поставится под ноги
-        p.rotationPitch = 89.0F;
-
-        // 2. Вычисляем координаты блока прямо под ногами
+        // Координаты блока под ногами
         int x = MathHelper.floor_double(p.posX);
         int y = MathHelper.floor_double(p.posY - 1.0D);
         int z = MathHelper.floor_double(p.posZ);
         BlockPos pos = new BlockPos(x, y, z);
 
-        // Если там уже стоит блок, ничего не делаем
+        // Если там не воздух, не ставим
         if (!mc.theWorld.isAirBlock(pos)) return false;
 
-        // 3. МАГИЯ СОХРАНЕНИЯ ММ: Вычисляем точку клика на КРАЮ блока
-        float yaw = p.rotationYaw;
-        // Смещение 0.3F заставляет ставить блок так, чтобы ты приземлялся на его край, а не в центр
-        float hitX = 0.5F + (MathHelper.sin(yaw * 0.017453292F) * 0.3F);
-        float hitZ = 0.5F + (-MathHelper.cos(yaw * 0.017453292F) * 0.3F);
-        
-        // Ограничиваем значения, чтобы не выйти за пределы блока
+        // Вычисляем точку клика на основе твоих реальных координат.
+        // Это заставляет блок ставиться ровно в тот пиксель, где ты находишься.
+        // Если ты на краю - блок ставится на край.
+        float hitX = (float) (p.posX - x);
+        float hitZ = (float) (p.posZ - z);
+
+        // Ограничиваем значения, чтобы не выйти за пределы блока и не крашнуть игру
         hitX = MathHelper.clamp_float(hitX, 0.01F, 0.99F);
         hitZ = MathHelper.clamp_float(hitZ, 0.01F, 0.99F);
 
-        // 4. Отправляем пакет напрямую на сервер (мгновенная постановка без задержек клиента)
+        // Отправляем пакет напрямую на сервер (мгновенная постановка без задержки клиента)
         p.sendQueue.addToSendQueue(new C08PacketPlayerBlockPlacement(
                 pos,
-                EnumFacing.UP.getIndex(),
+                EnumFacing.UP.getIndex(), // Ставим на верхнюю грань
                 p.getHeldItem(),
                 hitX, 1.0F, hitZ
         ));
 
-        // Анимация взмаха руки
-        p.swingItem();
-
-        // 5. Гасим скорость падения, но не обнуляем её полностью (чтобы сохранить инерцию)
-        if (p.motionY < -0.08) {
-            p.motionY = -0.08;
-        }
-        
+        p.swingItem(); // Анимация руки
         return true;
     }
 
-    // Главный тик клиента (выполняется 20 раз в секунду)
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent e) {
         if (e.phase != TickEvent.Phase.START) return;
         
         Minecraft mc = Minecraft.getMinecraft();
         EntityPlayerSP p = mc.thePlayer;
-        
         if (p == null || mc.theWorld == null) return;
 
         // Переключение мода на клавишу 9
@@ -126,27 +106,25 @@ public class Flowclient {
             p.addChatMessage(new ChatComponentText("Flowclient: " + (enabled ? "ВКЛ" : "ВЫКЛ")));
         }
         
-        // Если мод выключен или открыто меню — не работаем
         if (!enabled || mc.currentScreen != null) return;
 
-        // Сброс таймингов, когда игрок на земле
+        // На земле ничего не ставим, сбрасываем счётчики прыжка
         if (p.onGround) {
             airTicks = 0;
             fallPlaced = false;
             return;
         }
-        
         airTicks++;
 
-        // Требуем 15+ CPS, как ты и хотел
+        // Только пока ты кликаешь 15+ раз в секунду
         if (!isClicking()) return;
 
-        // ТВОЙ ТАЙМИНГ СПИД-ТЕЛЛИ:
+        // ТВОЙ ТАЙМИНГ (из твоего изначального кода)
         if (airTicks == 1 || airTicks == 2) {
-            // На подъеме (в первые 2 тика после прыжка) ставим блоки
+            // подъём: по одному блоку в два тика подряд
             tryPlace(mc, p);
         } else if (p.motionY < 0 && !fallPlaced) {
-            // В падении ставим блок ровно один раз, чтобы "поймать" себя
+            // падение: ещё один блок, чтобы оттолкнуться от него
             if (tryPlace(mc, p)) {
                 fallPlaced = true;
             }
