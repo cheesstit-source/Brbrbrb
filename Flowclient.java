@@ -22,6 +22,7 @@ import java.util.LinkedList;
 
 @Mod(modid = "flowclient", name = "Flowclient", version = "1.0")
 public class Flowclient {
+    
     // Минимум кликов ПКМ в секунду, при котором мод работает
     private static final int MIN_CPS = 15;
 
@@ -39,7 +40,7 @@ public class Flowclient {
         MinecraftForge.EVENT_BUS.register(this);
     }
 
-    // Считаем каждое нажатие правой кнопки мыши
+    // Считаем нажатия ПКМ
     @SubscribeEvent
     public void onMouse(MouseEvent e) {
         if (e.button == 1 && e.buttonstate) {
@@ -47,7 +48,7 @@ public class Flowclient {
         }
     }
 
-    // true, если ты кликаешь прямо сейчас и скорость не ниже MIN_CPS
+    // Проверка CPS (не ниже 15)
     private boolean isClicking() {
         long now = System.currentTimeMillis();
         while (!clicks.isEmpty() && now - clicks.getFirst() > 1000) {
@@ -57,58 +58,51 @@ public class Flowclient {
         return now - clicks.getLast() <= 150;
     }
 
-    // АВТО-ПЛЕЙС: ставит блок под ноги, вычисляя точку клика по твоим координатам (камеру не трогает)
+    // АВТО-ПЛЕЙС (без камеры, по твоим координатам)
     private boolean tryPlace(Minecraft mc, EntityPlayerSP p) {
         if (p.getHeldItem() == null || !(p.getHeldItem().getItem() instanceof ItemBlock)) return false;
 
-        // Координаты блока под ногами
+        // Блок под твоими ногами
         int x = MathHelper.floor_double(p.posX);
         int y = MathHelper.floor_double(p.posY - 1.0D);
         int z = MathHelper.floor_double(p.posZ);
         BlockPos pos = new BlockPos(x, y, z);
 
-        // Если там не воздух, не ставим
         if (!mc.theWorld.isAirBlock(pos)) return false;
 
-        // Вычисляем точку клика на основе твоих реальных координат.
-        // Это заставляет блок ставиться ровно в тот пиксель, где ты находишься.
-        // Если ты на краю - блок ставится на край.
+        // Вычисляем точку клика ровно по твоим координатам (в какой точке блока ты находишься)
         float hitX = (float) (p.posX - x);
         float hitZ = (float) (p.posZ - z);
 
-        // Ограничиваем значения, чтобы не выйти за пределы блока и не крашнуть игру
+        // Ограничиваем, чтобы не крашнуть игру и не спалиться античиту
         hitX = MathHelper.clamp_float(hitX, 0.01F, 0.99F);
         hitZ = MathHelper.clamp_float(hitZ, 0.01F, 0.99F);
 
-        // Отправляем пакет напрямую на сервер (мгновенная постановка без задержки клиента)
+        // Отправляем пакет на сервер (мгновенно, обход задержки клика)
         p.sendQueue.addToSendQueue(new C08PacketPlayerBlockPlacement(
                 pos,
-                EnumFacing.UP.getIndex(), // Ставим на верхнюю грань
+                EnumFacing.UP.getIndex(),
                 p.getHeldItem(),
                 hitX, 1.0F, hitZ
         ));
 
-        p.swingItem(); // Анимация руки
+        p.swingItem();
         return true;
     }
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent e) {
         if (e.phase != TickEvent.Phase.START) return;
-        
         Minecraft mc = Minecraft.getMinecraft();
         EntityPlayerSP p = mc.thePlayer;
         if (p == null || mc.theWorld == null) return;
 
-        // Переключение мода на клавишу 9
         if (toggleKey.isPressed()) {
             enabled = !enabled;
             p.addChatMessage(new ChatComponentText("Flowclient: " + (enabled ? "ВКЛ" : "ВЫКЛ")));
         }
-        
         if (!enabled || mc.currentScreen != null) return;
 
-        // На земле ничего не ставим, сбрасываем счётчики прыжка
         if (p.onGround) {
             airTicks = 0;
             fallPlaced = false;
@@ -116,18 +110,15 @@ public class Flowclient {
         }
         airTicks++;
 
-        // Только пока ты кликаешь 15+ раз в секунду
         if (!isClicking()) return;
 
-        // ТВОЙ ТАЙМИНГ (из твоего изначального кода)
+        // ТВОЙ ТАЙМИНГ (1 в 1)
         if (airTicks == 1 || airTicks == 2) {
             // подъём: по одному блоку в два тика подряд
             tryPlace(mc, p);
         } else if (p.motionY < 0 && !fallPlaced) {
             // падение: ещё один блок, чтобы оттолкнуться от него
-            if (tryPlace(mc, p)) {
-                fallPlaced = true;
-            }
+            if (tryPlace(mc, p)) fallPlaced = true;
         }
     }
 }
