@@ -1,4 +1,4 @@
-package me.Flowclient.java
+package me.flowclient;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
