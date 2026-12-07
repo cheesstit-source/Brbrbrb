@@ -1,124 +1,149 @@
-package com.flow;
+package me.flowclient;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemBlock;
-import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.BlockPos;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumFacing;
-import net.minecraft.util.MathHelper;
-import net.minecraftforge.client.event.MouseEvent;
+import net.minecraft.util.Vec3;
+import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
 
-import java.util.LinkedList;
-
-@Mod(modid = "flowclient", name = "Flowclient", version = "1.0")
+@Mod(modid = "flowclient", name = "Flowclient", version = "1.1", clientSideOnly = true, acceptedMinecraftVersions = "[1.8.9]")
 public class Flowclient {
-    
-    // Минимум кликов ПКМ в секунду, при котором мод работает
-    private static final int MIN_CPS = 15;
+
+    public static final String MODID = "flowclient";
+    public static final String NAME = "Flowclient";
+    public static final String VERSION = "1.1";
+
+    private static final Minecraft mc = Minecraft.getMinecraft();
+    private static final KeyBinding TOGGLE = new KeyBinding("Toggle AutoPlace", Keyboard.KEY_9, "Flowclient");
 
     private boolean enabled = false;
-    private final KeyBinding toggleKey =
-        new KeyBinding("Flowclient вкл/выкл", Keyboard.KEY_9, "Flowclient");
-    private final LinkedList<Long> clicks = new LinkedList<Long>();
 
-    private int airTicks = 0;          // сколько тиков игрок в воздухе
-    private boolean fallPlaced = false; // поставили ли блок при падении
+    // Jump tracking
+    private boolean wasOnGround = true;
+    private boolean jumped = false;
+    private int swings = 0;
+    private double startY = 0;
+    private boolean placedThisJump = false;
+
+    // Настройка (можно менять командой)
+    public static int MIN_SWINGS = 1;
 
     @Mod.EventHandler
-    public void init(FMLInitializationEvent e) {
-        ClientRegistry.registerKeyBinding(toggleKey);
+    public void init(FMLInitializationEvent event) {
+        ClientRegistry.registerKeyBinding(TOGGLE);
         MinecraftForge.EVENT_BUS.register(this);
-    }
 
-    // Считаем нажатия ПКМ
-    @SubscribeEvent
-    public void onMouse(MouseEvent e) {
-        if (e.button == 1 && e.buttonstate) {
-            clicks.addLast(System.currentTimeMillis());
-        }
-    }
-
-    // Проверка CPS (не ниже 15)
-    private boolean isClicking() {
-        long now = System.currentTimeMillis();
-        while (!clicks.isEmpty() && now - clicks.getFirst() > 1000) {
-            clicks.removeFirst();
-        }
-        if (clicks.size() < MIN_CPS) return false;
-        return now - clicks.getLast() <= 150;
-    }
-
-    // АВТО-ПЛЕЙС (без камеры, по твоим координатам)
-    private boolean tryPlace(Minecraft mc, EntityPlayerSP p) {
-        if (p.getHeldItem() == null || !(p.getHeldItem().getItem() instanceof ItemBlock)) return false;
-
-        // Блок под твоими ногами
-        int x = MathHelper.floor_double(p.posX);
-        int y = MathHelper.floor_double(p.posY - 1.0D);
-        int z = MathHelper.floor_double(p.posZ);
-        BlockPos pos = new BlockPos(x, y, z);
-
-        if (!mc.theWorld.isAirBlock(pos)) return false;
-
-        // Вычисляем точку клика ровно по твоим координатам (в какой точке блока ты находишься)
-        float hitX = (float) (p.posX - x);
-        float hitZ = (float) (p.posZ - z);
-
-        // Ограничиваем, чтобы не крашнуть игру и не спалиться античиту
-        hitX = MathHelper.clamp_float(hitX, 0.01F, 0.99F);
-        hitZ = MathHelper.clamp_float(hitZ, 0.01F, 0.99F);
-
-        // Отправляем пакет на сервер (мгновенно, обход задержки клика)
-        p.sendQueue.addToSendQueue(new C08PacketPlayerBlockPlacement(
-                pos,
-                EnumFacing.UP.getIndex(),
-                p.getHeldItem(),
-                hitX, 1.0F, hitZ
-        ));
-
-        p.swingItem();
-        return true;
+        // Регистрируем команду
+        ClientCommandHandler.instance.registerCommand(new CommandFlow());
+        
+        System.out.println("[Flowclient] Loaded v1.1");
     }
 
     @SubscribeEvent
-    public void onTick(TickEvent.ClientTickEvent e) {
-        if (e.phase != TickEvent.Phase.START) return;
-        Minecraft mc = Minecraft.getMinecraft();
-        EntityPlayerSP p = mc.thePlayer;
-        if (p == null || mc.theWorld == null) return;
-
-        if (toggleKey.isPressed()) {
+    public void onKey(InputEvent.KeyInputEvent event) {
+        if (TOGGLE.isPressed()) {
             enabled = !enabled;
-            p.addChatMessage(new ChatComponentText("Flowclient: " + (enabled ? "ВКЛ" : "ВЫКЛ")));
+            sendMessage("AutoPlace " + (enabled ? "§aenabled" : "§cdisabled"));
         }
-        if (!enabled || mc.currentScreen != null) return;
+    }
 
-        if (p.onGround) {
-            airTicks = 0;
-            fallPlaced = false;
-            return;
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
+        if (!enabled || mc.thePlayer == null || mc.theWorld == null || mc.currentScreen != null) return;
+
+        EntityPlayer player = mc.thePlayer;
+        ItemStack held = player.getHeldItem();
+
+        if (held == null || !(held.getItem() instanceof ItemBlock)) return;
+
+        // Считаем твои свинги
+        if (player.isSwingInProgress && player.swingProgressInt == 0) {
+            swings++;
         }
-        airTicks++;
 
-        if (!isClicking()) return;
+        // Определение прыжка
+        if (player.onGround) {
+            wasOnGround = true;
+            jumped = false;
+            swings = 0;
+            placedThisJump = false;
+        } else {
+            if (wasOnGround) {
+                if (player.motionY > 0.0) {
+                    jumped = true;
+                    startY = player.posY;
+                    swings = 0;
+                    placedThisJump = false;
+                }
+                wasOnGround = false;
+            }
+        }
 
-        // ТВОЙ ТАЙМИНГ (1 в 1)
-        if (airTicks == 1 || airTicks == 2) {
-            // подъём: по одному блоку в два тика подряд
-            tryPlace(mc, p);
-        } else if (p.motionY < 0 && !fallPlaced) {
-            // падение: ещё один блок, чтобы оттолкнуться от него
-            if (tryPlace(mc, p)) fallPlaced = true;
+        if (!jumped || placedThisJump || swings < MIN_SWINGS) return;
+
+        // Более точное окно для последнего пикселя
+        if (player.motionY < -0.1 && player.posY < startY + 0.92) {
+            tryPlacePrecise(player);
+        }
+    }
+
+    private void tryPlacePrecise(EntityPlayer player) {
+        // Улучшенное смещение под последний пиксель
+        double speed = Math.sqrt(player.motionX * player.motionX + player.motionZ * player.motionZ);
+        
+        // Чем быстрее двигаешься — тем чуть сильнее смещение вперёд
+        double forward = 0.28 + (speed * 0.45);
+        
+        double offsetX = player.motionX * forward;
+        double offsetZ = player.motionZ * forward;
+
+        // Небольшое смещение вниз для более точного края
+        BlockPos pos = new BlockPos(
+                player.posX + offsetX,
+                player.posY - 0.98,
+                player.posZ + offsetZ
+        );
+
+        // Если блок уже есть — пробуем чуть в сторону движения
+        if (!mc.theWorld.isAirBlock(pos)) {
+            EnumFacing facing = player.getHorizontalFacing();
+            pos = pos.offset(facing);
+        }
+
+        if (mc.theWorld.isAirBlock(pos)) {
+            boolean success = mc.playerController.onPlayerRightClick(
+                    player,
+                    mc.theWorld,
+                    player.getHeldItem(),
+                    pos,
+                    EnumFacing.UP,
+                    new Vec3(0.5, 1.0, 0.5)
+            );
+
+            if (success) {
+                player.swingItem();
+                placedThisJump = true;
+            }
+        }
+    }
+
+    private void sendMessage(String text) {
+        if (mc.thePlayer != null) {
+            mc.thePlayer.addChatMessage(new ChatComponentText("§b[Flowclient] §f" + text));
         }
     }
 }
